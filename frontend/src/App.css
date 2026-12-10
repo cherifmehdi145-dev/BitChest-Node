@@ -266,6 +266,40 @@
   color: #9aa7b5;
 }
 
+.login-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 22px;
+}
+
+.login-options .remember-me-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #26384a;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-options .remember-me-field input {
+  width: 16px;
+  height: 16px;
+  min-height: auto;
+  margin: 0;
+  accent-color: var(--bc-blue);
+  cursor: pointer;
+}
+
+.login-options .auth-switch-button {
+  flex-shrink: 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
 .primary-button,
 .submit-button {
   display: block;
@@ -5116,4 +5150,51 @@
   .profile-email-control input {
     font-size: 12px;
   }
+}
+
+
+/* Password show / hide button */
+.password-input-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.password-input-wrapper input {
+  width: 100%;
+  padding-right: 48px;
+}
+
+.password-toggle-button {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 32px;
+  height: 32px;
+  padding: 0;
+
+  border: none;
+  background: transparent;
+  color: #38618c;
+  cursor: pointer;
+}
+
+.password-toggle-button svg {
+  width: 20px;
+  height: 20px;
+}
+
+.password-toggle-button:hover {
+  color: #35a7ff;
+}
+
+.password-toggle-button:focus-visible {
+  outline: 2px solid #35a7ff;
+  outline-offset: 2px;
+  border-radius: 4px;
 }

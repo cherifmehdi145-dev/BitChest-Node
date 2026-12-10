@@ -1,6 +1,13 @@
 ﻿const express = require("express");
 const crypto = require("crypto");
-const jwt = require("jsonwebtoken");
+const { rateLimit } = require("express-rate-limit");
+const { createSession } = require("../services/sessionService");
+const {
+    sendSecurityNotificationEmail,
+    sendVerificationEmail,
+} = require("../services/emailService");
+
+
 const User = require("../models/User");
 const {
     authenticateToken,
@@ -9,6 +16,25 @@ const {
 } = require("../middleware/authMiddleware");
 
 const router = express.Router();
+const passwordChangeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => req.user.id,
+    message: {
+        message: "Too many password change attempts. Please try again in 15 minutes."
+    }
+});
+
+const VERIFICATION_CODE_EXPIRY_MINUTES = 10;
+
+function hashVerificationCode(code) {
+    return crypto
+        .createHash("sha256")
+        .update(code)
+        .digest("hex");
+}
 
 function serializeClient(client) {
     return {
@@ -34,7 +60,11 @@ function isValidEmail(email) {
 
 // Change the password for the authenticated user.
 // This route remains accessible when a password change is mandatory.
-router.post("/change-password", authenticateToken, async (req, res) => {
+router.post(
+    "/change-password",
+    authenticateToken,
+    passwordChangeLimiter,
+    async (req, res) => {
     try {
         const currentPassword =
             typeof req.body.currentPassword === "string"
@@ -71,7 +101,7 @@ router.post("/change-password", authenticateToken, async (req, res) => {
         const user = await User.findOne({
             _id: req.user.id,
             isActive: true,
-        }).select("+password");
+       }).select("+password +sessions");
 
         if (!user) {
             return res.status(401).json({
@@ -87,32 +117,47 @@ router.post("/change-password", authenticateToken, async (req, res) => {
             });
         }
 
+            const currentSession = user.sessions.find(
+            (session) => session.sessionId === req.user.sessionId
+        );
+
+        if (!currentSession) {
+            return res.status(401).json({
+                message: "Your session is no longer valid. Please sign in again.",
+            });
+        }
+
+        const rememberMe = currentSession.rememberMe === true;
+
         user.password = newPassword;
         user.mustChangePassword = false;
 
         await user.save();
 
-        const secret = process.env.JWT_SECRET;
+        // Revoke previous sessions and create a new session.
+        user.sessions = [];
 
-        if (typeof secret !== "string" || secret.length < 64) {
-            return res.status(500).json({
-                message: "Authentication configuration error.",
+        const session = await createSession(user, rememberMe, res);
+
+        // Send a security notification.
+        try {
+            await sendSecurityNotificationEmail({
+                to: user.email,
+                firstName: user.firstName,
+                subject: "BitChest password changed",
+                message:
+                    "Your BitChest password was successfully changed. If you did not make this change, please contact the administrator.",
             });
+        } catch (emailError) {
+            console.error(
+                "Password-change notification email failed:",
+                emailError
+            );
         }
-
-        const token = jwt.sign(
-            {
-                sub: user._id.toString(),
-                roles: user.roles,
-                mustChangePassword: false,
-            },
-            secret,
-            { expiresIn: "2h" }
-        );
 
         return res.status(200).json({
             message: "Password changed successfully.",
-            token,
+            token: session.token,
             user: {
                 id: user._id.toString(),
                 firstName: user.firstName,
@@ -248,28 +293,68 @@ if (firstName.length > 100 || lastName.length > 100) {
                 });
             }
 
-            const temporaryPassword = crypto
-                .randomBytes(18)
-                .toString("base64url");
+            // Generate a temporary password for the new client.
+const temporaryPassword = crypto
+    .randomBytes(18)
+    .toString("base64url");
 
-            const client = new User({
-                firstName,
-                lastName,
-                email,
-                password: temporaryPassword,
-                roles: ["ROLE_CLIENT"],
-                mustChangePassword: true,
-                isActive: true,
-            });
+// Generate a six-digit email verification code.
+const verificationCode = crypto
+    .randomInt(100000, 1000000)
+    .toString();
 
-            await client.save();
+const client = new User({
+    firstName,
+    lastName,
+    email,
+    password: temporaryPassword,
+    roles: ["ROLE_CLIENT"],
+    mustChangePassword: true,
+    isActive: true,
 
-            return res.status(201).json({
-                message:
-                    "Client created successfully. Provide the temporary password to the client securely.",
-                client: serializeClient(client),
-                temporaryPassword,
-            });
+    // The client must verify their email before logging in.
+    emailVerified: false,
+    emailVerificationCodeHash: hashVerificationCode(verificationCode),
+    emailVerificationExpiresAt: new Date(
+        Date.now() + VERIFICATION_CODE_EXPIRY_MINUTES * 60 * 1000
+    ),
+});
+
+await client.save();
+
+// Send the verification email.
+let emailSent = true;
+
+try {
+const emailResult = await sendVerificationEmail({
+    to: email,
+    firstName,
+    verificationCode,
+});
+
+console.log("[Client verification] SMTP accepted message:", {
+    messageId: emailResult.messageId,
+    accepted: emailResult.accepted,
+    rejected: emailResult.rejected,
+});
+} catch (emailError) {
+    emailSent = false;
+
+    console.error(
+        "Admin-created client verification email failed:",
+        emailError.message
+    );
+}
+
+return res.status(201).json({
+    message: emailSent
+        ? "Client created successfully. A verification email has been sent. Provide the temporary password to the client securely."
+        : "Client created successfully, but the verification email could not be sent. Please resend the verification email. Provide the temporary password to the client securely.",
+    client: serializeClient(client),
+    temporaryPassword,
+    emailSent,
+});
+
         } catch (error) {
             if (error.code === 11000) {
                 return res.status(409).json({

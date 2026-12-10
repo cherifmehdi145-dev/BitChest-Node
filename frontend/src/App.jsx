@@ -3,6 +3,123 @@ import './App.css'
 
 const API_URL = 'http://localhost:5101/api'
 
+// Share refresh requests to prevent duplicate token rotation.
+let refreshSessionPromise = null
+
+function refreshAuthSession() {
+  if (!refreshSessionPromise) {
+    refreshSessionPromise = fetch(`${API_URL}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+    })
+      .then(async (response) => ({
+        response,
+        data: await response.json().catch(() => ({})),
+      }))
+      .finally(() => {
+        refreshSessionPromise = null
+      })
+  }
+
+  return refreshSessionPromise
+}
+
+
+function useAutoClearNotification(value, setValue) {
+  useEffect(() => {
+    if (!value) return
+
+    const timer = setTimeout(() => {
+      setValue('')
+    }, 4000)
+
+    return () => clearTimeout(timer)
+  }, [value, setValue])
+}
+
+function PasswordInput({
+  id,
+  name,
+  autoComplete,
+  placeholder,
+  minLength,
+  value,
+  onChange,
+  required,
+}) {
+  const [showPassword, setShowPassword] = useState(false)
+
+  return (
+    <div className="password-input-wrapper">
+      <input
+        id={id}
+        name={name}
+        type={showPassword ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        minLength={minLength}
+        value={value}
+        onChange={onChange}
+        required={required}
+      />
+
+      {value && (
+      <button
+    type="button"
+    className="password-toggle-button"
+    aria-label={showPassword ? 'Hide password' : 'Show password'}
+    title={showPassword ? 'Hide password' : 'Show password'}
+    onClick={() => setShowPassword((previous) => !previous)}
+        >
+        {showPassword ? (
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+            />
+            <path
+              d="M9.9 5.2A10.8 10.8 0 0112 5c5 0 9 7 9 7a15 15 0 01-3.1 4.1M6.2 6.2C3.6 8 2 12 2 12s4 7 10 7a10 10 0 004-.8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        ) : (
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path
+              d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+            <circle
+              cx="12"
+              cy="12"
+              r="3"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            />
+          </svg>
+        )}
+      </button>
+      )}
+    </div>
+  )
+}
+
 function App() {
   const [token, setToken] = useState(
     () => sessionStorage.getItem('bitchest_token') || ''
@@ -15,10 +132,27 @@ function App() {
       return null
     }
   })
+const [authInitializing, setAuthInitializing] = useState(true)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [rememberMe, setRememberMe] = useState(false)
   const [signUpMode, setSignUpMode] = useState(false)
+  const [verificationMode, setVerificationMode] = useState(false)
+  const [forgotPasswordMode, setForgotPasswordMode] = useState(false)
+
+const [resetPasswordMode, setResetPasswordMode] = useState(() => {
+  return Boolean(new URLSearchParams(window.location.search).get('token'))
+})
+
+const [resetToken, setResetToken] = useState(() => {
+  return new URLSearchParams(window.location.search).get('token') || ''
+})
+
+const [resetNewPassword, setResetNewPassword] = useState('')
+const [resetConfirmPassword, setResetConfirmPassword] = useState('')
+  const [verificationEmail, setVerificationEmail] = useState('')
+  const [verificationCode, setVerificationCode] = useState('')
   const [signUpFirstName, setSignUpFirstName] = useState('')
   const [signUpLastName, setSignUpLastName] = useState('')
   const [signUpConfirmPassword, setSignUpConfirmPassword] = useState('')
@@ -89,6 +223,28 @@ const [profilePasswordSaving, setProfilePasswordSaving] = useState(false)
 const [profilePasswordError, setProfilePasswordError] = useState('')
 const [profilePasswordMessage, setProfilePasswordMessage] = useState('')
 
+// Automatically clear notifications after 4 seconds
+  useAutoClearNotification(message, setMessage)
+  useAutoClearNotification(error, setError)
+
+  useAutoClearNotification(clientMessage, setClientMessage)
+  useAutoClearNotification(clientError, setClientError)
+
+  useAutoClearNotification(cryptoMessage, setCryptoMessage)
+  useAutoClearNotification(cryptoError, setCryptoError)
+
+  useAutoClearNotification(historyError, setHistoryError)
+
+  useAutoClearNotification(walletMessage, setWalletMessage)
+  useAutoClearNotification(walletError, setWalletError)
+
+  useAutoClearNotification(profileMessage, setProfileMessage)
+  useAutoClearNotification(profileError, setProfileError)
+
+  useAutoClearNotification(profilePasswordMessage, setProfilePasswordMessage)
+  useAutoClearNotification(profilePasswordError, setProfilePasswordError)
+  
+
   // Buy and sell form
   const [tradeCryptoId, setTradeCryptoId] = useState('')
   const [tradeType, setTradeType] = useState('BUY')
@@ -98,6 +254,61 @@ const [profilePasswordMessage, setProfilePasswordMessage] = useState('')
   
   const isAdmin = user?.roles?.includes('ROLE_ADMIN')
   const mustChangePassword = user?.mustChangePassword === true
+
+  useEffect(() => {
+  let isMounted = true
+
+  async function initializeAuth() {
+    const hasCachedSession = Boolean(
+      sessionStorage.getItem('bitchest_token') &&
+      sessionStorage.getItem('bitchest_user')
+    )
+
+    try {
+      const { response, data } = await refreshAuthSession()
+
+      if (!isMounted) return
+
+      if (response.ok && data.token && data.user) {
+        sessionStorage.setItem('bitchest_token', data.token)
+        sessionStorage.setItem('bitchest_user', JSON.stringify(data.user))
+
+        setToken(data.token)
+        setUser(data.user)
+        return
+      }
+
+      if (response.status === 401) {
+        sessionStorage.removeItem('bitchest_token')
+        sessionStorage.removeItem('bitchest_user')
+
+        setToken('')
+        setUser(null)
+        return
+      }
+
+      if (!hasCachedSession) {
+        setError(data.message || 'Unable to restore your session.')
+      }
+    } catch {
+      if (isMounted && !hasCachedSession) {
+        setError(
+          'Cannot connect to the BitChest server. Your session could not be checked.'
+        )
+      }
+    } finally {
+      if (isMounted) {
+        setAuthInitializing(false)
+      }
+    }
+  }
+
+  initializeAuth()
+
+  return () => {
+    isMounted = false
+  }
+}, [])
 
   const fullName =
     [user?.firstName, user?.lastName].filter(Boolean).join(' ') ||
@@ -109,24 +320,71 @@ const [profilePasswordMessage, setProfilePasswordMessage] = useState('')
       .map((part) => part.charAt(0).toUpperCase())
       .join('') || 'U'
 
-  async function apiRequest(path, options = {}) {
-    const response = await fetch(`${API_URL}${path}`, {
+async function apiRequest(path, options = {}) {
+  const sendRequest = (accessToken) =>
+    fetch(`${API_URL}${path}`, {
       ...options,
+      credentials: 'include',
       headers: {
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        Authorization: `Bearer ${token}`,
         ...options.headers,
+        Authorization: `Bearer ${accessToken}`,
       },
     })
 
-    const data = await response.json().catch(() => ({}))
+  let response = await sendRequest(token)
 
-    if (!response.ok) {
-      throw new Error(data.message || 'The request could not be completed.')
+  // If the access token expired, try refreshing it once.
+  if (response.status === 401) {
+    let refreshResult
+
+    try {
+      refreshResult = await refreshAuthSession()
+    } catch {
+      throw new Error(
+        'Your session could not be refreshed. Check your connection and try again.'
+      )
     }
 
-    return data
+    const { response: refreshResponse, data: refreshData } = refreshResult
+
+    if (refreshResponse.status === 401) {
+      sessionStorage.removeItem('bitchest_token')
+      sessionStorage.removeItem('bitchest_user')
+
+      setToken('')
+      setUser(null)
+
+      throw new Error(
+        refreshData.message || 'Your session has expired. Please sign in again.'
+      )
+    }
+
+    if (!refreshResponse.ok || !refreshData.token || !refreshData.user) {
+      throw new Error(
+        refreshData.message || 'Unable to refresh your session.'
+      )
+    }
+
+    // Store the renewed authentication details.
+    sessionStorage.setItem('bitchest_token', refreshData.token)
+    sessionStorage.setItem('bitchest_user', JSON.stringify(refreshData.user))
+
+    setToken(refreshData.token)
+    setUser(refreshData.user)
+
+    // Retry the original request once with the new access token.
+    response = await sendRequest(refreshData.token)
   }
+
+  const data = await response.json().catch(() => ({}))
+
+  if (!response.ok) {
+    throw new Error(data.message || 'The request could not be completed.')
+  }
+
+  return data
+}
 
   async function loadClients() {
     setClientsLoading(true)
@@ -302,11 +560,17 @@ async function handleProfilePasswordChange(event) {
     }
   }
 
-  useEffect(() => {
-    if (token && user && !isAdmin && !mustChangePassword) {
-      loadWalletData()
-    }
-  }, [token, user?.id, isAdmin, mustChangePassword])
+useEffect(() => {
+  if (
+    !authInitializing &&
+    token &&
+    user &&
+    !isAdmin &&
+    !mustChangePassword
+  ) {
+    loadWalletData()
+  }
+}, [authInitializing, token, user?.id, isAdmin, mustChangePassword])
 
 
   function openCryptoManagement() {
@@ -647,10 +911,11 @@ function handleDeactivateClient(client) {
 
     try {
       const response = await fetch(`${API_URL}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      })
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ email, password, rememberMe }),
+})
 
       const data = await response.json()
 
@@ -676,6 +941,91 @@ function handleDeactivateClient(client) {
       setLoading(false)
     }
   }
+
+
+
+  async function handleForgotPassword(event) {
+  event.preventDefault()
+  setError('')
+  setMessage('')
+  setLoading(true)
+
+  try {
+    const response = await fetch(`${API_URL}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim() }),
+    })
+
+    const data = await response.json().catch(() => ({}))
+
+    if (!response.ok) {
+      throw new Error(data.message || 'Unable to request a password reset.')
+    }
+
+    setMessage(data.message || 'If an active account exists, a reset link will be sent.')
+  } catch (err) {
+    setError(
+      err instanceof TypeError
+        ? 'Cannot connect to the BitChest server.'
+        : err.message
+    )
+  } finally {
+    setLoading(false)
+  }
+}
+
+async function handleResetPassword(event) {
+  event.preventDefault()
+  setError('')
+  setMessage('')
+
+  if (resetNewPassword !== resetConfirmPassword) {
+    setError('The passwords do not match.')
+    return
+  }
+
+  setLoading(true)
+
+  try {
+    const response = await fetch(`${API_URL}/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: resetToken,
+        password: resetNewPassword,
+      }),
+    })
+
+    const data = await response.json().catch(() => ({}))
+
+    if (!response.ok) {
+      throw new Error(data.message || 'Unable to reset your password.')
+    }
+
+setMessage(data.message || 'Your password has been reset successfully.')
+
+sessionStorage.removeItem('bitchest_token')
+sessionStorage.removeItem('bitchest_user')
+setToken('')
+setUser(null)
+
+setResetPasswordMode(false)
+setResetToken('')
+setResetNewPassword('')
+setResetConfirmPassword('')
+
+window.history.replaceState({}, document.title, window.location.pathname)
+  } catch (err) {
+    setError(
+      err instanceof TypeError
+        ? 'Cannot connect to the BitChest server.'
+        : err.message
+    )
+  } finally {
+    setLoading(false)
+  }
+}
 
   async function handleRegister(event) {
   event.preventDefault()
@@ -722,12 +1072,18 @@ function handleDeactivateClient(client) {
       throw new Error(data.message || 'Unable to create your account.')
     }
 
+    setVerificationEmail(email.trim().toLowerCase())
+    setVerificationCode('')
+    setVerificationMode(true)
     setSignUpMode(false)
     setSignUpFirstName('')
     setSignUpLastName('')
     setSignUpConfirmPassword('')
     setPassword('')
-    setMessage(data.message || 'Account created successfully. You can now sign in.')
+    setMessage(
+  data.message ||
+  'Your account has been created. Please check your email for the verification code.'
+)
   } catch (err) {
     setError(
       err instanceof TypeError
@@ -738,6 +1094,89 @@ function handleDeactivateClient(client) {
     setLoading(false)
   }
 }
+
+     async function handleVerifyEmail(event) {
+    event.preventDefault()
+    setError('')
+    setMessage('')
+
+    const code = verificationCode.trim()
+
+    if (!/^\d{6}$/.test(code)) {
+      setError('Please enter the six-digit verification code.')
+      return
+    }
+
+    setLoading(true)
+
+    try {
+      const response = await fetch(`${API_URL}/auth/verify-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: verificationEmail,
+          code,
+        }),
+      })
+
+      const data = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Unable to verify your email.')
+      }
+
+      setVerificationMode(false)
+      setVerificationCode('')
+      setEmail(verificationEmail)
+      setPassword('')
+      setMessage(
+        data.message || 'Your email has been verified. You can now sign in.'
+      )
+    } catch (err) {
+      setError(
+        err instanceof TypeError
+          ? 'Cannot connect to the BitChest server. Make sure the backend is running.'
+          : err.message
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleResendVerification() {
+    setError('')
+    setMessage('')
+    setLoading(true)
+
+    try {
+      const response = await fetch(`${API_URL}/auth/resend-verification`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: verificationEmail,
+        }),
+      })
+
+      const data = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Unable to resend the verification code.')
+      }
+
+      setVerificationCode('')
+      setMessage(
+        data.message || 'If your account requires verification, a new code has been sent to your email.'
+      )
+    } catch (err) {
+      setError(
+        err instanceof TypeError
+          ? 'Cannot connect to the BitChest server. Make sure the backend is running.'
+          : err.message
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
 
   async function handlePasswordChange(event) {
     event.preventDefault()
@@ -801,27 +1240,43 @@ function handleDeactivateClient(client) {
     }
   }
 
-  function handleLogout() {
-    sessionStorage.removeItem('bitchest_token')
-    sessionStorage.removeItem('bitchest_user')
+  async function handleLogout() {
+    const currentToken = token
 
-    setToken('')
-    setUser(null)
-    setEmail('')
-    setPassword('')
-    setCurrentPassword('')
-    setNewPassword('')
-    setConfirmPassword('')
-    setMessage('')
-    setError('')
-    setAdminView('dashboard')
-    setClients([])
-    setClientSearch('')
-    setClientError('')
-    setClientMessage('')
-    setTemporaryPassword('')
-    setTemporaryPasswordClient('')
-    resetClientForm()
+    try {
+      if (currentToken) {
+        await fetch(`${API_URL}/auth/logout`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${currentToken}`,
+          },
+        })
+      }
+    } catch (err) {
+      console.error('Server logout request failed:', err)
+    } finally {
+      sessionStorage.removeItem('bitchest_token')
+      sessionStorage.removeItem('bitchest_user')
+
+      setToken('')
+      setUser(null)
+      setEmail('')
+      setPassword('')
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setMessage('')
+      setError('')
+      setAdminView('dashboard')
+      setClients([])
+      setClientSearch('')
+      setClientError('')
+      setClientMessage('')
+      setTemporaryPassword('')
+      setTemporaryPasswordClient('')
+      resetClientForm()
+    }
   }
 
   function renderBrandPanel() {
@@ -878,16 +1333,40 @@ function handleDeactivateClient(client) {
         <section className="form-panel">
           <div className="form-content">
             <p className="eyebrow">
-              {signUpMode ? 'Join BitChest' : 'Welcome back'}
-            </p>
+  {verificationMode
+  ? 'Email verification'
+  : resetPasswordMode
+    ? 'Password reset'
+    : forgotPasswordMode
+      ? 'Password recovery'
+      : signUpMode
+        ? 'Join BitChest'
+        : 'Welcome back'}
+</p>
 
-            <h1>{signUpMode ? 'Create an account' : 'Sign in'}</h1>
+<h1>
+  {verificationMode
+  ? 'Verify your email'
+  : resetPasswordMode
+    ? 'Choose a new password'
+    : forgotPasswordMode
+      ? 'Forgot your password?'
+      : signUpMode
+        ? 'Create an account'
+        : 'Sign in'}
+</h1>
 
-            <p className="form-subtitle">
-              {signUpMode
-                ? 'Create your BitChest account and start exploring cryptocurrency.'
-                : 'Enter your account details to access your BitChest space.'}
-            </p>
+<p className="form-subtitle">
+  {verificationMode
+  ? 'Enter the six-digit code sent to your email address to activate your account.'
+  : resetPasswordMode
+    ? 'Choose a new password for your BitChest account.'
+    : forgotPasswordMode
+      ? 'Enter your email address and we will send you a password reset link if an active account exists.'
+      : signUpMode
+        ? 'Create your BitChest account and start exploring cryptocurrency.'
+        : 'Enter your account details to access your BitChest space.'}
+</p>
 
             {error && (
               <div className="alert alert-error" role="alert">
@@ -901,7 +1380,154 @@ function handleDeactivateClient(client) {
               </div>
             )}
 
-            {signUpMode ? (
+            {verificationMode ? (
+  <form onSubmit={handleVerifyEmail}>
+    <div className="form-field">
+      <label htmlFor="verificationEmail">Email address</label>
+      <input
+        id="verificationEmail"
+        type="email"
+        value={verificationEmail}
+        readOnly
+      />
+    </div>
+
+    <div className="form-field">
+      <label htmlFor="verificationCode">Six-digit verification code</label>
+      <input
+        id="verificationCode"
+        name="verificationCode"
+        type="text"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        placeholder="Enter your six-digit code"
+        maxLength={6}
+        value={verificationCode}
+        onChange={(event) =>
+          setVerificationCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+        }
+        required
+      />
+    </div>
+
+    <button
+      className="primary-button"
+      type="submit"
+      disabled={loading}
+    >
+      {loading ? 'Verifying...' : 'Verify email'}
+    </button>
+
+    <button
+      className="auth-switch-button"
+      type="button"
+      onClick={handleResendVerification}
+      disabled={loading}
+    >
+      Resend verification code
+    </button>
+
+    <button
+      className="auth-switch-button"
+      type="button"
+      onClick={() => {
+        setVerificationMode(false)
+        setVerificationCode('')
+        setError('')
+        setMessage('')
+      }}
+    >
+      Back to sign in
+    </button>
+  </form>
+) : resetPasswordMode ? (
+  <form onSubmit={handleResetPassword}>
+    <div className="form-field">
+      <label htmlFor="resetNewPassword">New password</label>
+      <PasswordInput
+        id="resetNewPassword"
+        name="newPassword"
+        autoComplete="new-password"
+        placeholder="At least 8 characters"
+        minLength={8}
+        value={resetNewPassword}
+        onChange={(event) => setResetNewPassword(event.target.value)}
+        required
+      />
+    </div>
+
+    <div className="form-field">
+      <label htmlFor="resetConfirmPassword">Confirm new password</label>
+      <PasswordInput
+        id="resetConfirmPassword"
+        name="confirmPassword"
+        autoComplete="new-password"
+        placeholder="Enter your new password again"
+        minLength={8}
+        value={resetConfirmPassword}
+        onChange={(event) => setResetConfirmPassword(event.target.value)}
+        required
+      />
+    </div>
+
+    <button
+      className="primary-button"
+      type="submit"
+      disabled={loading || !resetToken}
+    >
+      {loading ? 'Resetting password...' : 'Reset password'}
+    </button>
+
+    <button
+      className="auth-switch-button"
+      type="button"
+      onClick={() => {
+        setResetPasswordMode(false)
+        setError('')
+        setMessage('')
+        window.history.replaceState({}, document.title, window.location.pathname)
+      }}
+    >
+      Back to sign in
+    </button>
+  </form>
+) : forgotPasswordMode ? (
+  <form onSubmit={handleForgotPassword}>
+    <div className="form-field">
+      <label htmlFor="forgotPasswordEmail">Email address</label>
+      <input
+        id="forgotPasswordEmail"
+        name="email"
+        type="email"
+        autoComplete="email"
+        placeholder="you@example.com"
+        value={email}
+        onChange={(event) => setEmail(event.target.value)}
+        required
+      />
+    </div>
+
+    <button
+      className="primary-button"
+      type="submit"
+      disabled={loading}
+    >
+      {loading ? 'Sending...' : 'Send reset link'}
+    </button>
+
+    <button
+      className="auth-switch-button"
+      type="button"
+      onClick={() => {
+        setForgotPasswordMode(false)
+        setError('')
+        setMessage('')
+      }}
+    >
+      Back to sign in
+    </button>
+  </form>
+) : signUpMode ? (
               <form onSubmit={handleRegister}>
                 <div className="form-field">
                   <label htmlFor="signUpFirstName">First name</label>
@@ -916,7 +1542,8 @@ function handleDeactivateClient(client) {
                     onChange={(event) => setSignUpFirstName(event.target.value)}
                     required
                   />
-                </div>
+                  </div>
+                  
 
                 <div className="form-field">
                   <label htmlFor="signUpLastName">Last name</label>
@@ -950,38 +1577,40 @@ function handleDeactivateClient(client) {
 
                 <div className="form-field">
                   <label htmlFor="signUpPassword">Password</label>
-                  <input
-                    id="signUpPassword"
-                    name="password"
-                    type="password"
-                    autoComplete="new-password"
-                    placeholder="At least 8 characters"
-                    minLength={8}
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    required
-                  />
+                  <PasswordInput
+                   id="signUpPassword"
+                   name="password"
+                   autoComplete="new-password"
+                   placeholder="At least 8 characters"
+                   minLength={8}
+                   value={password}
+                   onChange={(event) => setPassword(event.target.value)}
+                   required
+                   />
                 </div>
+
+
+
+
 
                 <div className="form-field">
                   <label htmlFor="signUpConfirmPassword">
                     Confirm password
                   </label>
-                  <input
-                    id="signUpConfirmPassword"
-                    name="confirmPassword"
-                    type="password"
-                    autoComplete="new-password"
-                    placeholder="Enter your password again"
-                    minLength={8}
-                    value={signUpConfirmPassword}
-                    onChange={(event) =>
-                      setSignUpConfirmPassword(event.target.value)
-                    }
-                    required
+                  <PasswordInput
+                   id="signUpConfirmPassword"
+                  name="confirmPassword"
+                  autoComplete="new-password"
+                  placeholder="Enter your password again"
+                  minLength={8}
+                  value={signUpConfirmPassword}
+                  onChange={(event) =>
+                  setSignUpConfirmPassword(event.target.value)
+                   }
+                  required
                   />
                 </div>
-
+                
                 <button
                   className="primary-button"
                   type="submit"
@@ -989,6 +1618,9 @@ function handleDeactivateClient(client) {
                 >
                   {loading ? 'Creating account...' : 'Create my account'}
                 </button>
+
+
+
               </form>
             ) : (
               <form onSubmit={handleLogin}>
@@ -1008,17 +1640,40 @@ function handleDeactivateClient(client) {
 
                 <div className="form-field">
                   <label htmlFor="password">Password</label>
-                  <input
-                    id="password"
-                    name="password"
-                    type="password"
-                    autoComplete="current-password"
-                    placeholder="Enter your password"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    required
+                  <PasswordInput
+                  id="password"
+                  name="password"
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  required
                   />
                 </div>
+                  
+<div className="login-options">
+  <label className="remember-me-field">
+    <input
+      type="checkbox"
+      checked={rememberMe}
+      onChange={(event) => setRememberMe(event.target.checked)}
+    />
+    Remember me
+  </label>
+
+  <button
+    className="auth-switch-button"
+    type="button"
+    onClick={() => {
+      setForgotPasswordMode(true)
+      setError('')
+      setMessage('')
+    }}
+  >
+    Forgot password?
+  </button>
+</div>
+
 
                 <button
                   className="primary-button"
@@ -1030,7 +1685,8 @@ function handleDeactivateClient(client) {
               </form>
             )}
 
-            <p className="auth-switch">
+{!verificationMode && !forgotPasswordMode && !resetPasswordMode && (
+    <p className="auth-switch">
               {signUpMode
                 ? 'Already have an account?'
                 : "Don't have an account yet?"}{' '}
@@ -1048,12 +1704,15 @@ function handleDeactivateClient(client) {
                 {signUpMode ? 'Sign in' : 'Sign up'}
               </button>
             </p>
+)}
 
-            <p className="form-note">
+{!verificationMode && !forgotPasswordMode && !resetPasswordMode && (
+    <p className="form-note"> 
               {signUpMode
                 ? 'Your account will be created as a client account with an initial balance of €500.'
                 : 'Keep your account credentials private and secure.'}
             </p>
+          )}
           </div>
         </section>
       </div>
@@ -1093,40 +1752,37 @@ function handleDeactivateClient(client) {
               <form onSubmit={handlePasswordChange}>
                 <div className="form-field">
                   <label htmlFor="currentPassword">Current password</label>
-                  <input
-                    id="currentPassword"
-                    type="password"
-                    autoComplete="current-password"
-                    value={currentPassword}
-                    onChange={(event) => setCurrentPassword(event.target.value)}
-                    required
+                  <PasswordInput
+                  id="currentPassword"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(event) => setCurrentPassword(event.target.value)}
+                  required
                   />
                 </div>
 
                 <div className="form-field">
                   <label htmlFor="newPassword">New password</label>
-                  <input
-                    id="newPassword"
-                    type="password"
-                    autoComplete="new-password"
-                    minLength={8}
-                    value={newPassword}
-                    onChange={(event) => setNewPassword(event.target.value)}
-                    required
-                  />
+                  <PasswordInput
+                   id="newPassword"
+                   autoComplete="new-password"
+                   minLength={8}
+                   value={newPassword}
+                   onChange={(event) => setNewPassword(event.target.value)}
+                   required
+                   />
                 </div>
 
                 <div className="form-field">
                   <label htmlFor="confirmPassword">Confirm new password</label>
-                  <input
-                    id="confirmPassword"
-                    type="password"
-                    autoComplete="new-password"
-                    minLength={8}
-                    value={confirmPassword}
-                    onChange={(event) => setConfirmPassword(event.target.value)}
-                    required
-                  />
+                  <PasswordInput
+                   id="confirmPassword"
+                   autoComplete="new-password"
+                   minLength={8}
+                   value={confirmPassword}
+                   onChange={(event) => setConfirmPassword(event.target.value)}
+                   required
+                   />
                 </div>
 
                 <button
@@ -1906,6 +2562,30 @@ readOnly={!!editingClient}
     Your email address is linked to your account and cannot be changed here.
   </p>
 </div>
+
+  <div className="form-field profile-role-field">
+  <label htmlFor="profileRole">Role</label>
+
+  <div className="profile-email-control">
+    <input
+      id="profileRole"
+      type="text"
+      value={isAdmin ? 'Administrator' : 'Client'}
+      readOnly
+      aria-readonly="true"
+    />
+
+    <span className="profile-email-badge">
+      <span aria-hidden="true">🔒</span>
+      Read-only
+    </span>
+  </div>
+
+  <p className="profile-email-hint">
+    Your account role cannot be changed.
+  </p>
+</div>
+
               </div>
 
               <button
@@ -1948,50 +2628,47 @@ readOnly={!!editingClient}
                 <label htmlFor="profileCurrentPassword">
                   Current password
                 </label>
-                <input
-                  id="profileCurrentPassword"
-                  type="password"
-                  autoComplete="current-password"
-                  value={profileCurrentPassword}
-                  onChange={(event) =>
-                    setProfileCurrentPassword(event.target.value)
-                  }
-                  required
-                />
+                <PasswordInput
+                id="profileCurrentPassword"
+                autoComplete="current-password"
+                value={profileCurrentPassword}
+                onChange={(event) =>
+                setProfileCurrentPassword(event.target.value)
+                }
+               required
+               />
               </div>
 
               <div className="form-field">
                 <label htmlFor="profileNewPassword">
                   New password
                 </label>
-                <input
-                  id="profileNewPassword"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={8}
-                  value={profileNewPassword}
-                  onChange={(event) =>
-                    setProfileNewPassword(event.target.value)
-                  }
-                  required
-                />
-              </div>
+                <PasswordInput
+                 id="profileNewPassword"
+                 autoComplete="new-password"
+                 minLength={8}
+                 value={profileNewPassword}
+                 onChange={(event) =>
+                 setProfileNewPassword(event.target.value)
+                 }
+                 required
+                 />
+                </div>
 
               <div className="form-field">
                 <label htmlFor="profileConfirmPassword">
                   Confirm new password
                 </label>
-                <input
-                  id="profileConfirmPassword"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={8}
-                  value={profileConfirmPassword}
-                  onChange={(event) =>
-                    setProfileConfirmPassword(event.target.value)
-                  }
-                  required
-                />
+                <PasswordInput
+                id="profileConfirmPassword"
+                autoComplete="new-password"
+                minLength={8}
+                value={profileConfirmPassword}
+                onChange={(event) =>
+                setProfileConfirmPassword(event.target.value)
+               }
+               required
+               />
               </div>
             </div>
 
@@ -3442,13 +4119,6 @@ async function confirmTrade() {
             </article>
           )}
 
-          <article className="account-card wallet-account-card">
-            <h2>Account information</h2>
-            <p><strong>Name:</strong> {fullName}</p>
-            <p><strong>Email:</strong> {user?.email || '-'}</p>
-            <p><strong>Role:</strong> Client</p>
-          </article>
-
           <p className="wallet-disclaimer">
             BitChest is an academic simulation. Prices and transactions are
             simulated; no real cryptocurrency is purchased or sold.
@@ -3476,9 +4146,27 @@ async function confirmTrade() {
   }
 }
 
-  if (!token || !user) {
-    return renderLogin()
-  }
+if (resetPasswordMode) {
+  return renderLogin()
+}
+
+  if (authInitializing) {
+  return (
+    <main className="login-page">
+      <div className="login-layout">
+        {renderBrandPanel()}
+
+        <section className="form-panel">
+          <p>Checking your session...</p>
+        </section>
+      </div>
+    </main>
+  )
+}
+
+if (!token || !user) {
+  return renderLogin()
+}
 
   if (mustChangePassword) {
     return renderPasswordChange()

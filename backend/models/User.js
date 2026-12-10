@@ -1,6 +1,38 @@
 ﻿const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 
+const sessionSchema = new mongoose.Schema(
+    {
+        sessionId: {
+            type: String,
+            required: true
+        },
+
+        refreshTokenHash: {
+            type: String,
+            required: true
+        },
+
+        expiresAt: {
+            type: Date,
+            required: true
+        },
+
+        rememberMe: {
+            type: Boolean,
+            default: false
+        },
+
+        createdAt: {
+            type: Date,
+            default: Date.now
+        }
+    },
+    {
+        _id: false
+    }
+);
+
 const userSchema = new mongoose.Schema(
     {
         firstName: {
@@ -53,20 +85,55 @@ const userSchema = new mongoose.Schema(
         },
 
         mustChangePassword: {
-    type: Boolean,
-    default: false
-},
+            type: Boolean,
+            default: false
+        },
 
-isActive: {
-    type: Boolean,
-    default: true
-}
+        isActive: {
+            type: Boolean,
+            default: true
+        },
+
+        // Existing accounts remain verified by default.
+        // New accounts will explicitly set this to false.
+        emailVerified: {
+            type: Boolean,
+            default: true
+        },
+
+        // Email verification
+        emailVerificationCodeHash: {
+            type: String,
+            select: false
+        },
+
+        emailVerificationExpiresAt: {
+            type: Date,
+            select: false
+        },
+
+        // Password recovery
+        passwordResetTokenHash: {
+            type: String,
+            select: false
+        },
+
+        passwordResetExpiresAt: {
+            type: Date,
+            select: false
+        },
+
+        // Secure, revocable login sessions
+        sessions: {
+            type: [sessionSchema],
+            default: [],
+            select: false
+        }
     },
     {
         timestamps: true
     }
 );
-
 
 userSchema.pre("save", async function () {
     if (!this.isModified("password")) {
@@ -81,5 +148,3 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
 };
 
 module.exports = mongoose.model("User", userSchema);
-
-
